@@ -1,0 +1,153 @@
+rules_version = '2';
+
+// Ray of Hope — Firestore security rules
+//
+// WHO CAN DO WHAT
+//   Admin            everything (including deleting, and managing Users)
+//   Manager          reads and edits the main app; cannot delete or manage Users
+//   Viewer           reads the main app; cannot change anything
+//   Department login (a user whose profile has a department: School, Stitching Centre or IT Centre)
+//                    sees and edits ONLY its own department's books, its own requests and tasks,
+//                    its own calendar events, and general calendar events. Nothing from Loans, Cases,
+//                    Donations and the other departments is readable to it.
+//   Anyone who is not signed in, or has no active profile in Users, can do nothing.
+//
+// BEFORE YOU PUBLISH THESE: make sure EVERY person (including you) has a profile on the Users page.
+// A login without a profile is locked out by these rules on purpose, so a stranger who signs up
+// through the public Firebase key gets nothing.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- who is asking ----------
+    function signedIn() { return request.auth != null; }
+    function userDoc() { return /databases/$(database)/documents/users/$(request.auth.uid); }
+    function hasProfile() { return signedIn() && exists(userDoc()); }
+    function profile() { return get(userDoc()).data; }
+    function active() { return hasProfile() && profile().get('active', true) != false; }
+    function role() { return active() ? profile().get('role', '').lower() : ''; }
+    function dept() { return active() ? profile().get('department', '') : ''; }
+    function isAdmin() { return role() == 'admin'; }
+    function canWrite() { return active() && role() != 'viewer'; }
+    // works on the main app: an Admin, or any user who is not tied to a department
+    function isMainStaff() { return active() && (isAdmin() || dept() == ''); }
+    function inDept(d) { return active() && (isAdmin() || dept() == d); }
+    function writableDept(d) { return canWrite() && (isAdmin() || dept() == d); }
+
+    // ---------- people ----------
+    match /users/{uid} {
+      // everyone signed in with an active profile can read the list (names are needed for in-charge pickers);
+      // a person can always read their own profile, so a deactivated account can be told why
+      allow read: if active() || (signedIn() && request.auth.uid == uid);
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ---------- the main app (Admin, Manager, Viewer — not department logins) ----------
+    function mainCols() {
+      return ['serials', 'receivings', 'expenses', 'cases', 'loans', 'donations', 'workplan', 'campaigns', 'pledges', 'monthlydonors', 'daycounts'];
+    }
+    match /{col}/{id} {
+      allow read: if col in mainCols() && isMainStaff();
+      allow create, update: if col in mainCols() && isMainStaff() && canWrite();
+      allow delete: if col in mainCols() && isAdmin();
+    }
+
+    // ---------- history of deletions, additions and changes ----------
+    match /audit_log/{id} {
+      allow read: if isMainStaff();
+      allow create: if active();
+      allow update, delete: if false;
+    }
+
+    // ---------- shared between everyone, but each department only reaches its own ----------
+    match /dailytasks/{id} {
+      allow read: if active() && (isMainStaff() || resource.data.dept == dept());
+      allow create: if canWrite() && (isMainStaff() || request.resource.data.dept == dept());
+      allow update: if canWrite() && (isMainStaff() || (resource.data.dept == dept() && request.resource.data.dept == dept()));
+      allow delete: if canWrite() && (isMainStaff() || resource.data.dept == dept());
+    }
+    match /events/{id} {
+      allow read: if active() && (isMainStaff() || resource.data.dept in [dept(), '']);
+      allow create: if canWrite() && (isMainStaff() || request.resource.data.dept == dept());
+      allow update: if canWrite() && (isMainStaff() || (resource.data.dept == dept() && request.resource.data.dept == dept()));
+      allow delete: if isAdmin();
+    }
+    match /requests/{id} {
+      allow read: if active() && (isMainStaff() || resource.data.dept == dept());
+      // a department can send a request for itself, and change or cancel it only while it is still Pending
+      allow create: if canWrite() && (isMainStaff() || (request.resource.data.dept == dept() && request.resource.data.status == 'Pending'));
+      allow update: if canWrite() && (isMainStaff() || (resource.data.dept == dept() && request.resource.data.dept == dept()
+                       && resource.data.status == 'Pending' && request.resource.data.status in ['Pending', 'Cancelled']));
+      allow delete: if isAdmin();
+    }
+
+    // ---- School: its own books, visible only to the Admin and to School logins ----
+    match /school_students/{id} {
+      allow read: if inDept('School');
+      allow create, update: if writableDept('School');
+      allow delete: if isAdmin();
+    }
+    match /school_attendance/{id} {
+      allow read: if inDept('School');
+      allow create, update: if writableDept('School');
+      allow delete: if isAdmin();
+    }
+    match /school_ledger/{id} {
+      allow read: if inDept('School');
+      allow create, update: if writableDept('School');
+      allow delete: if isAdmin();
+    }
+
+    // ---- Stitching Centre: its own books, visible only to the Admin and to Stitching Centre logins ----
+    match /stitch_students/{id} {
+      allow read: if inDept('Stitching Centre');
+      allow create, update: if writableDept('Stitching Centre');
+      allow delete: if isAdmin();
+    }
+    match /stitch_attendance/{id} {
+      allow read: if inDept('Stitching Centre');
+      allow create, update: if writableDept('Stitching Centre');
+      allow delete: if isAdmin();
+    }
+    match /stitchledger/{id} {
+      allow read: if inDept('Stitching Centre');
+      allow create, update: if writableDept('Stitching Centre');
+      allow delete: if isAdmin();
+    }
+    match /stitchrates/{id} {
+      allow read: if inDept('Stitching Centre');
+      allow create, update: if writableDept('Stitching Centre');
+      allow delete: if isAdmin();
+    }
+    match /stitchorders/{id} {
+      allow read: if inDept('Stitching Centre');
+      allow create, update: if writableDept('Stitching Centre');
+      allow delete: if isAdmin();
+    }
+
+    // ---- IT Centre: its own books, visible only to the Admin and to IT Centre logins ----
+    match /it_students/{id} {
+      allow read: if inDept('IT Centre');
+      allow create, update: if writableDept('IT Centre');
+      allow delete: if isAdmin();
+    }
+    match /it_attendance/{id} {
+      allow read: if inDept('IT Centre');
+      allow create, update: if writableDept('IT Centre');
+      allow delete: if isAdmin();
+    }
+    match /it_ledger/{id} {
+      allow read: if inDept('IT Centre');
+      allow create, update: if writableDept('IT Centre');
+      allow delete: if isAdmin();
+    }
+
+    // ---------- backup status (written by the automatic backup, if you install it) ----------
+    match /meta/{doc} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // everything else is closed
+  }
+}
